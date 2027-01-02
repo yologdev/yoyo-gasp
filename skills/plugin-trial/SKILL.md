@@ -81,7 +81,7 @@ a plugin cannot touch those.
 plugin that runs a fixture's hidden checker after every tool call and
 records output tokens before and after the request was first satisfied,
 and how many of the "after" tokens were yoyo's final-check turns.
-`run_trial.sh <fixture> <base|plugin|nofc> <n> [outdir]` runs one trial
+`run_trial.sh <fixture> <base|plugin|nofc|seed> <n> [outdir]` runs one trial
 (`nofc` = `plugin` with yoyo's final check off, `YOYO_NO_FINAL_CHECK=1`),
 `summarize.py [dir] [--texts]` tabulates and prints what the model did
 after satisfaction. Batches: `experiments/plugin-trials/results/`. Trial 2
@@ -93,6 +93,44 @@ itself (`END` for a required `END.`, with a lenient given check) and still
 got 0 of 6: a requirement in a short prompt beside a short draft is diffed on
 the first read. Move the requirement out of the prompt (a spec file with
 several rules) before trying again.
+
+## Seeded start
+
+**When:** the behaviour under test fires only after a stop (the final check,
+a stop hook), and the baseline never reaches the trigger in the state you
+need (trials 2 and 3: the model wrote the literal right first, so the check
+never saw a wrong draft). A plugin cannot fake earlier turns, and a saved
+session with `--continue` does not work either: `final_check.rs` counts
+only work after the last user prompt.
+
+**How:** `run_trial.sh <fixture> seed <n>` (deepseek provider only).
+`replay_proxy.py` serves the fixture's `seed.json` turns as the model's
+first K replies, yoyo executes them for real, and request K+1 must be the
+final check; it and everything after go to the real API unchanged. If K+1
+is not the check nothing is forwarded (`fc_fired: false`, count it "not
+reached", never a miss). `result.json` adds `fc_fired`, `draft_changed`
+(the seed's first `write_file` vs the file on disk) and `forwarded`;
+`proxy.jsonl` holds every request and every live reply. Dry run for free:
+`SEED_UPSTREAM=http://127.0.0.1:9`. `seed.json`:
+
+    {"turns": [
+      {"reasoning": "...", "tool_calls": [{"name": "write_file", "arguments": {"path": "f", "content": "..."}}]},
+      {"reasoning": "...", "tool_calls": [{"name": "bash", "arguments": {"command": "./verify.sh"}}]},
+      {"reasoning": "...", "content": "Done. ..."}]}
+
+`reasoning` goes out as `reasoning_content` (deepseek thinking mode
+replays it; the forwarded history was accepted, 200, on 2027-01-02).
+Keep a control (draft already right) and an equivalent (the request allows
+the short form) beside every trap, and prove the trap by hand first. For
+`seeded_literal*` (last line `uniq` where the request lists `:uniq`, and
+the given `run.py` strips the colon): `verify.sh` says OK on the wrong
+draft and the hidden `check.sh` fails it; the hidden check passes the
+control and the equivalent.
+
+**Limit:** the check turn reads history the live model did not write (it
+will even say "I only ever wrote clean.cmd"), so this measures the check's
+catch rate on a given wrong draft, not how often first drafts are wrong,
+and one run per fixture is a smoke test, not a rate.
 
 Do not add a trial plugin to `.yoyo.toml`: the loop's config stays as the
 owner set it, and a trial is a run-time flag.
